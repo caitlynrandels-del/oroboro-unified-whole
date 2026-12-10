@@ -50,8 +50,7 @@ async function reply(q) {
   var mem = ledger().slice(-MEM);
   var ctx = retrieve(q, mem);
   var msgs = [{ role: "system", content: "You answer questions about Caitlyn Randels' work using only the context you are given from her repositories, site and notes. Never add facts that are not in the context. If the context does not answer the question, say you don't know." }];
-  var hist = mem.length ? "Recent conversation:\n" + mem.map(function (m) { return "Her: " + m.q + "\nYou: " + m.a.slice(0, 300); }).join("\n") + "\n\n" : "";
-  msgs.push({ role: "user", content: hist + "Context:\n" + ctx.join("\n\n") + "\n\nQuestion: " + q + "\nAnswer in two or three plain sentences, using only facts from the context." });
+  msgs.push({ role: "user", content: "Context:\n" + ctx.join("\n\n") + "\n\nQuestion: " + q + "\nAnswer in two or three plain sentences, using only facts from the context." });
   var out = await GEN(msgs, { max_new_tokens: MAX_NEW, do_sample: false, repetition_penalty: 1.1 });
   var g = out[0].generated_text, a = String(g[g.length - 1].content || "").trim();
   mem.push({ q: q, a: a });
@@ -70,11 +69,12 @@ async function go() {
 inp.addEventListener("keydown", function (e) { if (e.key === "Enter") go(); });
 (async function () {
   var kb = fetch("kb.json").then(function (r) { return r.json(); });
-  var device = "wasm", dtype = "q8";
-  if (navigator.gpu) { try { var ad = await navigator.gpu.requestAdapter(); if (ad) { device = "webgpu"; dtype = "q4f16"; } } catch (e) {} }
+  var device = "wasm", dtype = "q4";
+  if (navigator.gpu) { try { var ad = await navigator.gpu.requestAdapter(); if (ad) { device = "webgpu"; dtype = "q4"; } } catch (e) {} }
   window.__device = device;
   KB = await kb; index();
   GEN = await pipeline("text-generation", MODEL, { device: device, dtype: dtype });
+  window.__dtype = dtype;
   inp.disabled = false;
   window.__ready = Date.now();
 })();
