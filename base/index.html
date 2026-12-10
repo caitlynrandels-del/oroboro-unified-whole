@@ -1,0 +1,81 @@
+<!DOCTYPE html><html><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"><style>body{margin:0;padding:12px;background:#000;color:#fff;font:16px/1.5 system-ui,sans-serif}#log div{white-space:pre-wrap;margin:0 0 10px}#q{width:100%;box-sizing:border-box;background:#000;color:#fff;border:1px solid #333;padding:8px;font-size:16px}#s{background:#000;color:#fff;border:1px solid #333}</style></head><body><div id="log"></div><form onsubmit="return false"><input id="q" autocomplete="off" disabled></form><script type="module">import { pipeline, env } from "https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2";
+var MODEL = "onnx-community/Qwen2.5-0.5B-Instruct";
+var TOP = 4, MAXP = 1200, MAX_NEW = 160, MEM = 8, PREV_WEIGHT = 0.3;
+var KEY = "oroboro-base-ledger";
+var inp = document.getElementById("q"), log = document.getElementById("log");
+var KB = [], DF = Object.create(null), TF = [], LEN = [], AVG = 0, GEN = null, BUSY = false;
+function line(t) { var d = document.createElement("div"); d.textContent = t; log.appendChild(d); return d; }
+function words(t) { return (String(t).toLowerCase().match(/[\p{L}\p{N}]+/gu) || []); }
+function index() {
+  var tot = 0;
+  for (var i = 0; i < KB.length; i++) {
+    var p = KB[i], m = p[0] + " " + p[1] + " " + p[2] + " ", w = words(m + m + m + p[3]), tf = Object.create(null);
+    for (var j = 0; j < w.length; j++) tf[w[j]] = (tf[w[j]] || 0) + 1;
+    for (var k in tf) DF[k] = (DF[k] || 0) + 1;
+    TF.push(tf); LEN.push(w.length); tot += w.length;
+  }
+  AVG = tot / KB.length;
+}
+function bm25(q, out, wt) {
+  var qw = words(q), seen = Object.create(null), N = KB.length;
+  for (var a = 0; a < qw.length; a++) {
+    var t = qw[a];
+    if (seen[t]) continue;
+    seen[t] = 1;
+    var df = DF[t];
+    if (!df) continue;
+    var idf = Math.log(1 + (N - df + 0.5) / (df + 0.5));
+    for (var i = 0; i < N; i++) {
+      var f = TF[i][t];
+      if (!f) continue;
+      out[i] = (out[i] || 0) + wt * idf * f * 2.2 / (f + 1.2 * (0.25 + 0.75 * LEN[i] / AVG));
+    }
+  }
+}
+function retrieve(q, mem) {
+  var sc = {};
+  bm25(q, sc, 1);
+  if (mem.length) bm25(mem[mem.length - 1].q, sc, PREV_WEIGHT);
+  var all = Object.keys(sc).sort(function (a, b) { return sc[b] - sc[a]; }), ids = [], seen = {};
+  for (var i = 0; i < all.length; i++) {
+    if (ids.length >= TOP) break;
+    var key = KB[all[i]][3].slice(0, 120);
+    if (seen[key]) continue;
+    seen[key] = 1; ids.push(all[i]);
+  }
+  return ids.map(function (i) { var p = KB[i]; return "[" + p[0] + " / " + p[1] + (p[2] ? " / " + p[2] : "") + "]\n" + p[3].slice(0, MAXP); });
+}
+function ledger() { try { return JSON.parse(sessionStorage.getItem(KEY)) || []; } catch (e) { return []; } }
+async function reply(q) {
+  var mem = ledger().slice(-MEM);
+  var ctx = retrieve(q, mem);
+  var msgs = [{ role: "system", content: "You answer questions about Caitlyn Randels' work using only the context you are given from her repositories, site and notes. Never add facts that are not in the context. If the context does not answer the question, say you don't know." }];
+  var hist = mem.length ? "Recent conversation:\n" + mem.map(function (m) { return "Her: " + m.q + "\nYou: " + m.a.slice(0, 300); }).join("\n") + "\n\n" : "";
+  msgs.push({ role: "user", content: hist + "Context:\n" + ctx.join("\n\n") + "\n\nQuestion: " + q + "\nAnswer in two or three plain sentences, using only facts from the context." });
+  var out = await GEN(msgs, { max_new_tokens: MAX_NEW, do_sample: false, repetition_penalty: 1.1 });
+  var g = out[0].generated_text, a = String(g[g.length - 1].content || "").trim();
+  mem.push({ q: q, a: a });
+  sessionStorage.setItem(KEY, JSON.stringify(mem.slice(-MEM)));
+  return a;
+}
+async function go() {
+  var q = inp.value.trim();
+  if (!q) return;
+  if (BUSY) return;
+  BUSY = true; inp.value = ""; inp.disabled = true; line(q);
+  try { line(await reply(q)); } catch (e) { console.error(e); }
+  BUSY = false; inp.disabled = false; inp.focus();
+  window.scrollTo(0, document.body.scrollHeight);
+}
+inp.addEventListener("keydown", function (e) { if (e.key === "Enter") go(); });
+(async function () {
+  var kb = fetch("kb.json").then(function (r) { return r.json(); });
+  var device = "wasm", dtype = "q8";
+  if (navigator.gpu) { try { var ad = await navigator.gpu.requestAdapter(); if (ad) { device = "webgpu"; dtype = "q4f16"; } } catch (e) {} }
+  window.__device = device;
+  KB = await kb; index();
+  GEN = await pipeline("text-generation", MODEL, { device: device, dtype: dtype });
+  inp.disabled = false;
+  window.__ready = Date.now();
+})();
+</script></body></html>
